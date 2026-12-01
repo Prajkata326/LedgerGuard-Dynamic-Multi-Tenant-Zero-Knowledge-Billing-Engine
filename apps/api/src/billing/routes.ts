@@ -13,10 +13,143 @@ const chargeInput = z.object({
   description: z.string().trim().max(500).optional(),
 }).strict();
 
+const subscriptionInput = z.object({
+  customerId: z.string().trim().min(1).max(120),
+  planName: z.string().trim().min(1).max(120),
+  amountMinor: z.number().int().positive().max(100_000_000),
+  currency: z.string().regex(/^[A-Za-z]{3}$/).transform((value) => value.toUpperCase()),
+  interval: z.enum(["month", "year"]),
+}).strict();
+
 const releaseLock = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
+
+function addBillingInterval(start: Date, interval: "month" | "year") {
+  const end = new Date(start);
+  const day = end.getUTCDate();
+  end.setUTCDate(1);
+  if (interval === "month") end.setUTCMonth(end.getUTCMonth() + 1);
+  else end.setUTCFullYear(end.getUTCFullYear() + 1);
+  const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
+  end.setUTCDate(Math.min(day, lastDay));
+  return end;
+}
 
 export function billingRouter(redis: Redis) {
   const router = Router();
+
+  router.post("/subscriptions", async (req, res, next) => {
+    const parsed = subscriptionInput.safeParse(req.body);
+    const key = req.header("idempotency-key")?.trim();
+    if (!parsed.success) return res.status(400).json({ error: "Invalid subscription", details: parsed.error.flatten() });
+    if (!key || key.length > 128) return res.status(400).json({ error: "A 1-128 character Idempotency-Key header is required" });
+
+    const { organizationId, subject } = req.auth!;
+    const requestHash = createHash("sha256").update(JSON.stringify(parsed.data)).digest("hex");
+    const redisKey = `ledgerguard:subscription-lock:${organizationId}:${createHash("sha256").update(key).digest("hex")}`;
+    const lockToken = randomUUID();
+    let locked = false;
+    let connection: Connection | undefined;
+    try {
+      locked = (await redis.set(redisKey, lockToken, "PX", 15000, "NX")) === "OK";
+      if (!locked) return res.status(409).json({ error: "A request with this idempotency key is in progress; retry shortly" });
+
+      connection = getTenantConnection(organizationId);
+      await connection.asPromise();
+      const { Subscription, SubscriptionIdempotency } = tenantModels(connection);
+      await Promise.all([Subscription.init(), SubscriptionIdempotency.init()]);
+      const existing = await SubscriptionIdempotency.findOne({ key }).lean();
+      if (existing) {
+        if (existing.requestHash !== requestHash) return res.status(409).json({ error: "Idempotency key was already used with different subscription details" });
+        const subscription = await Subscription.findById(existing.subscriptionId).lean();
+        if (!subscription) return res.status(500).json({ error: "Subscription idempotency record is inconsistent" });
+        return res.status(200).json({ subscription, replayed: true });
+      }
+
+      const now = new Date();
+      const session = await connection.startSession();
+      let subscription: Record<string, unknown> | undefined;
+      try {
+        await session.withTransaction(async () => {
+          const [created] = await Subscription.create([{
+            ...parsed.data,
+            status: "active",
+            currentPeriodStart: now,
+            currentPeriodEnd: addBillingInterval(now, parsed.data.interval),
+            idempotencyKey: key,
+            createdBy: subject,
+          }], { session });
+          if (!created) throw new Error("Subscription creation failed");
+          await SubscriptionIdempotency.create([{ key, requestHash, subscriptionId: created._id }], { session });
+          subscription = created.toObject();
+        }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } });
+      } finally {
+        await session.endSession();
+      }
+      return res.status(201).json({ subscription, replayed: false, note: "Subscription record created; no payment processor or recurring collection was started." });
+    } catch (error) {
+      if (connection && typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
+        const { Subscription, SubscriptionIdempotency } = tenantModels(connection);
+        const existing = await SubscriptionIdempotency.findOne({ key }).lean();
+        if (existing?.requestHash === requestHash) {
+          const subscription = await Subscription.findById(existing.subscriptionId).lean();
+          if (subscription) return res.status(200).json({ subscription, replayed: true });
+        }
+        if (existing) return res.status(409).json({ error: "Idempotency key was already used with different subscription details" });
+      }
+      return next(error);
+    } finally {
+      if (locked) await redis.eval(releaseLock, 1, redisKey, lockToken).catch(() => undefined);
+    }
+  });
+
+  router.get("/subscriptions", async (req, res, next) => {
+    const query = z.object({
+      page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      status: z.enum(["active", "canceled"]).optional(),
+    }).safeParse(req.query);
+    if (!query.success) return res.status(400).json({ error: "Invalid subscription query", details: query.error.flatten() });
+
+    try {
+      const connection = getTenantConnection(req.auth!.organizationId);
+      await connection.asPromise();
+      const { Subscription } = tenantModels(connection);
+      const { page, limit, status } = query.data;
+      const filter = status ? { status } : {};
+      const [total, subscriptions] = await Promise.all([
+        Subscription.countDocuments(filter),
+        Subscription.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      ]);
+      return res.json({
+        page, limit, total, pages: Math.ceil(total / limit),
+        subscriptions: subscriptions.map((subscription) => ({
+          id: String(subscription._id), customerId: subscription.customerId, planName: subscription.planName,
+          amountMinor: subscription.amountMinor, currency: subscription.currency, interval: subscription.interval,
+          status: subscription.status, currentPeriodStart: subscription.currentPeriodStart,
+          currentPeriodEnd: subscription.currentPeriodEnd,
+          canceledAt: subscription.canceledAt ?? null, createdAt: subscription.createdAt,
+        })),
+      });
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/subscriptions/:id/cancel", async (req, res, next) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id ?? "")) return res.status(400).json({ error: "Invalid subscription ID" });
+
+    try {
+      const connection = getTenantConnection(req.auth!.organizationId);
+      await connection.asPromise();
+      const { Subscription } = tenantModels(connection);
+      const subscription = await Subscription.findById(req.params.id);
+      if (!subscription) return res.status(404).json({ error: "Subscription not found for this tenant" });
+      if (subscription.status === "active") {
+        subscription.status = "canceled";
+        subscription.canceledAt = new Date();
+        await subscription.save();
+      }
+      return res.json({ subscription, note: "Cancellation immediately updates the subscription record; no payment processor was contacted and no prorated refund was issued." });
+    } catch (error) { return next(error); }
+  });
 
   router.post("/refunds", async (req, res, next) => {
     const parsed = z.object({

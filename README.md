@@ -12,6 +12,7 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 - `GET /v1/billing/refunds` returns a paginated tenant-scoped list of refund accounting records.
 - `GET /v1/billing/summary` returns charge counts and totals grouped by currency.
 - `GET /v1/billing/charges` returns a tenant-scoped, newest-first charge history with bounded pagination.
+- Subscription records can be created idempotently, listed with pagination/status filters, and canceled immediately through tenant-scoped endpoints. This is an internal billing record only; no payment is collected and no prorated refund is issued.
 - React billing dashboard with tenant-scoped charge volume, customer counts, recent charges, and currency totals. Paste an RS256 access token to load live analytics.
 
 The dashboard reports only metrics backed by the current charge model. Subscription, refund, and failed-payment analytics are not included yet.
@@ -62,6 +63,18 @@ Content-Type: application/json
 ```
 
 The charge balance and refund record are updated in one MongoDB transaction. A refund that exceeds the unrefunded balance returns `409`.
+
+Create an internal subscription record with minor currency units and an explicit billing interval:
+
+```http
+POST /v1/billing/subscriptions
+Idempotency-Key: subscription-cus-123-pro
+Content-Type: application/json
+
+{"customerId":"cus_123","planName":"Pro","amountMinor":2400,"currency":"USD","interval":"month"}
+```
+
+Subscription creation is tenant-scoped and idempotent. The current period is calculated in UTC; month-end dates are clamped to the last day of the target month. List records with `GET /v1/billing/subscriptions?page=1&limit=20&status=active` (`status` is optional). Cancel with `POST /v1/billing/subscriptions/{id}/cancel`; cancellation takes effect immediately on the record. No recurring collection, payment-processor integration, proration, or refund is performed.
 
 List refund records with `GET /v1/billing/refunds?page=1&limit=20` using the same bearer token. The default page size is 20 and the maximum is 50.
 
