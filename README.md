@@ -13,6 +13,7 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 - `GET /v1/billing/summary` returns charge counts and totals grouped by currency.
 - `GET /v1/billing/charges` returns a tenant-scoped, newest-first charge history with bounded pagination.
 - Subscription records can be created idempotently, listed with pagination/status filters, and canceled immediately through tenant-scoped endpoints. This is an internal billing record only; no payment is collected and no prorated refund is issued.
+- Customer records can be created idempotently and listed with bounded pagination and name/email search. Customer identifiers are generated server-side and scoped to each tenant.
 - React billing dashboard with tenant-scoped charge volume, customer counts, recent charges, and currency totals. Paste an RS256 access token to load live analytics.
 
 The dashboard reports only metrics backed by the current charge model. Subscription, refund, and failed-payment analytics are not included yet.
@@ -75,6 +76,18 @@ Content-Type: application/json
 ```
 
 Subscription creation is tenant-scoped and idempotent. The current period is calculated in UTC; month-end dates are clamped to the last day of the target month. List records with `GET /v1/billing/subscriptions?page=1&limit=20&status=active` (`status` is optional). Cancel with `POST /v1/billing/subscriptions/{id}/cancel`; cancellation takes effect immediately on the record. No recurring collection, payment-processor integration, proration, or refund is performed.
+
+Create a tenant customer with a name and email. Include an idempotency key; retries with the same details return the same generated customer ID:
+
+```http
+POST /v1/billing/customers
+Idempotency-Key: customer-onboarding-001
+Content-Type: application/json
+
+{"name":"Ada Lovelace","email":"ada@example.com"}
+```
+
+List customers with `GET /v1/billing/customers?page=1&limit=20&q=ada`. The optional `q` searches names and email addresses within the verified tenant.
 
 List refund records with `GET /v1/billing/refunds?page=1&limit=20` using the same bearer token. The default page size is 20 and the maximum is 50.
 

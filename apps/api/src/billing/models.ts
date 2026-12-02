@@ -10,6 +10,19 @@ export const chargeSchema = new Schema({
   refundedMinor: { type: Number, default: 0, min: 0 },
 }, { timestamps: true, versionKey: false });
 
+export const customerSchema = new Schema({
+  customerId: { type: String, required: true, unique: true, maxlength: 120 },
+  name: { type: String, required: true, trim: true, maxlength: 160 },
+  email: { type: String, required: true, trim: true, lowercase: true, maxlength: 254 },
+  createdBy: { type: String, required: true },
+}, { timestamps: true, versionKey: false });
+
+export const customerIdempotencySchema = new Schema({
+  key: { type: String, required: true, unique: true },
+  requestHash: { type: String, required: true },
+  customerId: { type: String, required: true },
+}, { timestamps: true, versionKey: false });
+
 export const idempotencySchema = new Schema({
   key: { type: String, required: true, unique: true },
   requestHash: { type: String, required: true },
@@ -53,6 +66,8 @@ export const subscriptionIdempotencySchema = new Schema({
 
 export function tenantModels(connection: import("mongoose").Connection) {
   return {
+    Customer: connection.model("Customer", customerSchema),
+    CustomerIdempotency: connection.model("CustomerIdempotency", customerIdempotencySchema),
     Charge: connection.model("Charge", chargeSchema),
     Idempotency: connection.model("Idempotency", idempotencySchema),
     Refund: connection.model("Refund", refundSchema),

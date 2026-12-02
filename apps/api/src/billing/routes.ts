@@ -21,7 +21,13 @@ const subscriptionInput = z.object({
   interval: z.enum(["month", "year"]),
 }).strict();
 
+const customerInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+}).strict();
+
 const releaseLock = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function addBillingInterval(start: Date, interval: "month" | "year") {
   const end = new Date(start);
@@ -36,6 +42,85 @@ function addBillingInterval(start: Date, interval: "month" | "year") {
 
 export function billingRouter(redis: Redis) {
   const router = Router();
+
+  router.post("/customers", async (req, res, next) => {
+    const parsed = customerInput.safeParse(req.body);
+    const key = req.header("idempotency-key")?.trim();
+    if (!parsed.success) return res.status(400).json({ error: "Invalid customer", details: parsed.error.flatten() });
+    if (!key || key.length > 128) return res.status(400).json({ error: "A 1-128 character Idempotency-Key header is required" });
+
+    const { organizationId, subject } = req.auth!;
+    const requestHash = createHash("sha256").update(JSON.stringify(parsed.data)).digest("hex");
+    const redisKey = `ledgerguard:customer-lock:${organizationId}:${createHash("sha256").update(key).digest("hex")}`;
+    const lockToken = randomUUID();
+    let locked = false;
+    let connection: Connection | undefined;
+    try {
+      locked = (await redis.set(redisKey, lockToken, "PX", 15000, "NX")) === "OK";
+      if (!locked) return res.status(409).json({ error: "A request with this idempotency key is in progress; retry shortly" });
+      connection = getTenantConnection(organizationId);
+      await connection.asPromise();
+      const { Customer, CustomerIdempotency } = tenantModels(connection);
+      await Promise.all([Customer.init(), CustomerIdempotency.init()]);
+      const existing = await CustomerIdempotency.findOne({ key }).lean();
+      if (existing) {
+        if (existing.requestHash !== requestHash) return res.status(409).json({ error: "Idempotency key was already used with different customer details" });
+        const customer = await Customer.findOne({ customerId: existing.customerId }).lean();
+        if (!customer) return res.status(500).json({ error: "Customer idempotency record is inconsistent" });
+        return res.status(200).json({ customer, replayed: true });
+      }
+
+      const session = await connection.startSession();
+      const customerId = `cus_${randomUUID()}`;
+      let customer: Record<string, unknown> | undefined;
+      try {
+        await session.withTransaction(async () => {
+          const [created] = await Customer.create([{ ...parsed.data, customerId, createdBy: subject }], { session });
+          if (!created) throw new Error("Customer creation failed");
+          await CustomerIdempotency.create([{ key, requestHash, customerId }], { session });
+          customer = created.toObject();
+        }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } });
+      } finally { await session.endSession(); }
+      return res.status(201).json({ customer, replayed: false });
+    } catch (error) {
+      if (connection && typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
+        const { Customer, CustomerIdempotency } = tenantModels(connection);
+        const existing = await CustomerIdempotency.findOne({ key }).lean();
+        if (existing?.requestHash === requestHash) {
+          const customer = await Customer.findOne({ customerId: existing.customerId }).lean();
+          if (customer) return res.status(200).json({ customer, replayed: true });
+        }
+        if (existing) return res.status(409).json({ error: "Idempotency key was already used with different customer details" });
+      }
+      return next(error);
+    } finally {
+      if (locked) await redis.eval(releaseLock, 1, redisKey, lockToken).catch(() => undefined);
+    }
+  });
+
+  router.get("/customers", async (req, res, next) => {
+    const query = z.object({
+      page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      q: z.string().trim().max(160).optional(),
+    }).safeParse(req.query);
+    if (!query.success) return res.status(400).json({ error: "Invalid customer query", details: query.error.flatten() });
+    try {
+      const connection = getTenantConnection(req.auth!.organizationId);
+      await connection.asPromise();
+      const { Customer } = tenantModels(connection);
+      const { page, limit, q } = query.data;
+      const filter = q ? { $or: [
+        { name: { $regex: escapeRegex(q), $options: "i" } },
+        { email: { $regex: escapeRegex(q), $options: "i" } },
+      ] } : {};
+      const [total, customers] = await Promise.all([
+        Customer.countDocuments(filter),
+        Customer.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      ]);
+      return res.json({ page, limit, total, pages: Math.ceil(total / limit), customers });
+    } catch (error) { return next(error); }
+  });
 
   router.post("/subscriptions", async (req, res, next) => {
     const parsed = subscriptionInput.safeParse(req.body);

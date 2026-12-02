@@ -30,6 +30,8 @@ type Summary = {
 type ChargePage = { page: number; pages: number; total: number; charges: Charge[] };
 type Subscription = { id: string; customerId: string; planName: string; amountMinor: number; currency: string; interval: "month" | "year"; status: "active" | "canceled"; currentPeriodEnd: string; canceledAt: string | null };
 type SubscriptionPage = { page: number; pages: number; total: number; subscriptions: Subscription[] };
+type Customer = { customerId: string; name: string; email: string; createdAt: string };
+type CustomerPage = { page: number; pages: number; total: number; customers: Customer[] };
 
 export function Dashboard() {
   const [period, setPeriod] = useState("7 days");
@@ -49,6 +51,10 @@ export function Dashboard() {
   const [subscriptionDraft, setSubscriptionDraft] = useState({ customerId: "", planName: "", amountMinor: "", currency: "USD", interval: "month" as "month" | "year" });
   const [subscriptionSaving, setSubscriptionSaving] = useState(false);
   const [subscriptionMessage, setSubscriptionMessage] = useState("");
+  const [customers, setCustomers] = useState<CustomerPage | null>(null);
+  const [customerDraft, setCustomerDraft] = useState({ name: "", email: "" });
+  const [customerBusy, setCustomerBusy] = useState(false);
+  const [customerError, setCustomerError] = useState("");
   const labels = summary?.timeSeries.map((point) => period === "24 hours"
     ? new Date(point.bucket).toLocaleTimeString([], { hour: "numeric", hour12: false })
     : new Date(point.bucket).toLocaleDateString([], { month: "short", day: "numeric" })) ?? [];
@@ -83,6 +89,7 @@ export function Dashboard() {
       if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
       setSummary(payload as Summary);
       void loadSubscriptions();
+      void loadCustomers();
       setApiStatus(`Connected · ${(payload as Summary).chargeCount} charges in this period`);
     } catch (error) {
       setApiError(error instanceof Error ? error.message : "Could not connect");
@@ -117,6 +124,40 @@ export function Dashboard() {
     } catch (error) {
       setSubscriptionsError(error instanceof Error ? error.message : "Could not load subscriptions");
     } finally { setSubscriptionsLoading(false); }
+  }
+
+  async function loadCustomers() {
+    if (!token.trim()) return;
+    setCustomerBusy(true);
+    setCustomerError("");
+    try {
+      const response = await fetch("/v1/billing/customers?page=1&limit=20", { headers: { Authorization: `Bearer ${token.trim()}` } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
+      setCustomers(payload as CustomerPage);
+    } catch (error) {
+      setCustomerError(error instanceof Error ? error.message : "Could not load customers");
+    } finally { setCustomerBusy(false); }
+  }
+
+  async function saveCustomer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token.trim()) { setCustomerError("Connect an access token before creating a customer."); return; }
+    setCustomerBusy(true);
+    setCustomerError("");
+    try {
+      const response = await fetch("/v1/billing/customers", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token.trim()}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify(customerDraft),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
+      setCustomerDraft({ name: "", email: "" });
+      await loadCustomers();
+    } catch (error) {
+      setCustomerError(error instanceof Error ? error.message : "Could not create customer");
+    } finally { setCustomerBusy(false); }
   }
 
   async function saveSubscription(event: FormEvent<HTMLFormElement>) {
@@ -189,7 +230,12 @@ export function Dashboard() {
           <section className="panel payments-panel" id="transactions"><div className="panel-heading"><div><h2>Charge activity</h2><p>Charges recorded over the selected period</p></div></div><div className="bar-chart">{summary ? <Bar data={barData} options={activityOptions}/> : <p className="empty-state">Connect to view activity.</p>}</div><div className="activity-foot"><span><i className="legend-dot captured"/> Charges <b>{summary?.chargeCount.toLocaleString() ?? "—"}</b></span><span className="activity-rate">Customers billed <b>{summary?.customerCount.toLocaleString() ?? "—"}</b></span></div></section>
           <section className="panel transactions-panel"><div className="panel-heading"><div><h2>Recent charges</h2><p>Latest charge records for this tenant</p></div><button className="view-link" onClick={() => void loadChargeHistory(1)} disabled={historyLoading}>{historyLoading ? "Loading…" : "View all →"}</button></div><div className="transaction-list">{summary?.recentCharges.length ? summary.recentCharges.map((charge) => <div className="transaction-row" key={charge.id}><div className="transaction-icon ti-purple">↗</div><div className="transaction-copy"><b>{charge.description || "Charge"}</b><small>{charge.customerId} · {new Date(charge.createdAt).toLocaleString()}</small></div><div className="transaction-amount"><b>{preciseMoney(charge.amountMinor / (10 ** fractionDigits(charge.currency)), charge.currency)}</b><small className="status paid">● Recorded</small></div></div>) : <p className="empty-state">Recent charges will appear here after connecting.</p>}</div></section>
         </div>
-        <section className="panel subscriptions-panel" id="subscriptions"><div className="panel-heading"><div><h2>Subscriptions</h2><p>Tenant subscription records · no payment collection</p></div><button className="view-link" onClick={() => void loadSubscriptions()} disabled={subscriptionsLoading}>{subscriptionsLoading ? "Loading…" : "Refresh"}</button></div>
+        <section className="panel subscriptions-panel" id="customers"><div className="panel-heading"><div><h2>Customers</h2><p>Tenant customer records</p></div><button className="view-link" onClick={() => void loadCustomers()} disabled={customerBusy}>{customerBusy ? "Loading…" : "Refresh"}</button></div>
+          <form className="subscription-form" onSubmit={(event) => void saveCustomer(event)}><input required maxLength={160} value={customerDraft.name} onChange={(event) => setCustomerDraft({ ...customerDraft, name: event.target.value })} placeholder="Customer name" aria-label="Customer name"/><input required type="email" maxLength={254} value={customerDraft.email} onChange={(event) => setCustomerDraft({ ...customerDraft, email: event.target.value })} placeholder="Email address" aria-label="Email address"/><button disabled={customerBusy || !token.trim()}>{customerBusy ? "Saving…" : "Add customer"}</button></form>
+          {customerError && <p className="history-error" role="alert">{customerError}</p>}
+          <div className="transaction-list">{customers?.customers.length ? customers.customers.map((customer) => <div className="transaction-row" key={customer.customerId}><div className="transaction-icon ti-green">♙</div><div className="transaction-copy"><b>{customer.name}</b><small>{customer.email}</small></div><div className="transaction-amount"><small>{customer.customerId}</small></div></div>) : <p className="empty-state">{customerBusy ? "Loading customers…" : "No customers loaded yet."}</p>}</div>
+          {customers && <div className="history-controls"><span>{customers.total.toLocaleString()} records</span></div>}
+        </section>        <section className="panel subscriptions-panel" id="subscriptions"><div className="panel-heading"><div><h2>Subscriptions</h2><p>Tenant subscription records · no payment collection</p></div><button className="view-link" onClick={() => void loadSubscriptions()} disabled={subscriptionsLoading}>{subscriptionsLoading ? "Loading…" : "Refresh"}</button></div>
           <form className="subscription-form" onSubmit={(event) => void saveSubscription(event)}><input required maxLength={120} value={subscriptionDraft.customerId} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, customerId: event.target.value })} placeholder="Customer ID" aria-label="Customer ID"/><input required maxLength={120} value={subscriptionDraft.planName} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, planName: event.target.value })} placeholder="Plan name" aria-label="Plan name"/><input required type="number" min="1" step="1" value={subscriptionDraft.amountMinor} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, amountMinor: event.target.value })} placeholder="Amount in minor units" aria-label="Amount in minor currency units"/><select value={subscriptionDraft.currency} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, currency: event.target.value })} aria-label="Subscription currency">{currencyOptions.map((code) => <option key={code}>{code}</option>)}</select><select value={subscriptionDraft.interval} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, interval: event.target.value as "month" | "year" })} aria-label="Billing interval"><option value="month">Monthly</option><option value="year">Yearly</option></select><button disabled={subscriptionSaving || !token.trim()}>{subscriptionSaving ? "Saving…" : "Add subscription"}</button></form>
           {subscriptionsError && <p className="history-error" role="alert">{subscriptionsError}</p>}{subscriptionMessage && <p className="subscription-message" role="status">{subscriptionMessage}</p>}
           <div className="transaction-list">{subscriptions?.subscriptions.length ? subscriptions.subscriptions.map((subscription) => <div className="transaction-row" key={subscription.id}><div className={`transaction-icon ${subscription.status === "active" ? "ti-green" : "ti-amber"}`}>{subscription.status === "active" ? "↻" : "✓"}</div><div className="transaction-copy"><b>{subscription.planName}</b><small>{subscription.customerId} · {subscription.interval === "month" ? "Monthly" : "Yearly"} · period ends {new Date(subscription.currentPeriodEnd).toLocaleDateString()}</small></div><div className="transaction-amount"><b>{preciseMoney(subscription.amountMinor / (10 ** fractionDigits(subscription.currency)), subscription.currency)}</b><small className={subscription.status === "active" ? "status paid" : "status"}>{subscription.status}</small></div>{subscription.status === "active" && <button className="view-link subscription-cancel" onClick={() => void cancelSubscription(subscription)}>Cancel</button>}</div>) : <p className="empty-state">{subscriptionsLoading ? "Loading subscriptions…" : "No subscriptions loaded yet."}</p>}</div>
