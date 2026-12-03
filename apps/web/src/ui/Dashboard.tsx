@@ -57,6 +57,7 @@ export function Dashboard() {
   const [subscriptionMessage, setSubscriptionMessage] = useState("");
   const [customers, setCustomers] = useState<CustomerPage | null>(null);
   const [customerDraft, setCustomerDraft] = useState({ name: "", email: "" });
+  const [customerSearch, setCustomerSearch] = useState("");
   const [customerBusy, setCustomerBusy] = useState(false);
   const [customerError, setCustomerError] = useState("");
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
@@ -144,12 +145,14 @@ export function Dashboard() {
     } finally { setSubscriptionsLoading(false); }
   }
 
-  async function loadCustomers() {
+  async function loadCustomers(search = customerSearch) {
     if (!token.trim()) return;
     setCustomerBusy(true);
     setCustomerError("");
     try {
-      const response = await fetch("/v1/billing/customers?page=1&limit=20", { headers: { Authorization: `Bearer ${token.trim()}` } });
+      const query = new URLSearchParams({ page: "1", limit: "20" });
+      if (search.trim()) query.set("q", search.trim());
+      const response = await fetch(`/v1/billing/customers?${query}`, { headers: { Authorization: `Bearer ${token.trim()}` } });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
       setCustomers(payload as CustomerPage);
@@ -249,6 +252,7 @@ export function Dashboard() {
           <section className="panel transactions-panel"><div className="panel-heading"><div><h2>Recent charges</h2><p>Latest charge records for this tenant</p></div><button className="view-link" onClick={() => void loadChargeHistory(1)} disabled={historyLoading}>{historyLoading ? "Loading…" : "View all →"}</button></div><div className="transaction-list">{summary?.recentCharges.length ? summary.recentCharges.map((charge) => <div className="transaction-row" key={charge.id}><div className="transaction-icon ti-purple">↗</div><div className="transaction-copy"><b>{charge.description || "Charge"}</b><small>{charge.customerId} · {new Date(charge.createdAt).toLocaleString()}</small></div><div className="transaction-amount"><b>{preciseMoney(charge.amountMinor / (10 ** fractionDigits(charge.currency)), charge.currency)}</b><small className="status paid">● Recorded</small></div></div>) : <p className="empty-state">Recent charges will appear here after connecting.</p>}</div></section>
         </div>
         <section className="panel subscriptions-panel" id="customers"><div className="panel-heading"><div><h2>Customers</h2><p>Tenant customer records</p></div><button className="view-link" onClick={() => void loadCustomers()} disabled={customerBusy}>{customerBusy ? "Loading…" : "Refresh"}</button></div>
+          <form className="subscription-form" onSubmit={(event) => { event.preventDefault(); void loadCustomers(customerSearch); }}><input type="search" maxLength={160} value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Search name or email" aria-label="Search customers"/><button type="submit" disabled={customerBusy || !token.trim()}>{customerBusy ? "Searching…" : "Search"}</button></form>
           <form className="subscription-form" onSubmit={(event) => void saveCustomer(event)}><input required maxLength={160} value={customerDraft.name} onChange={(event) => setCustomerDraft({ ...customerDraft, name: event.target.value })} placeholder="Customer name" aria-label="Customer name"/><input required type="email" maxLength={254} value={customerDraft.email} onChange={(event) => setCustomerDraft({ ...customerDraft, email: event.target.value })} placeholder="Email address" aria-label="Email address"/><button disabled={customerBusy || !token.trim()}>{customerBusy ? "Saving…" : "Add customer"}</button></form>
           {customerError && <p className="history-error" role="alert">{customerError}</p>}
           <div className="transaction-list">{customers?.customers.length ? customers.customers.map((customer) => <div className="transaction-row" key={customer.customerId}><div className="transaction-icon ti-green">♙</div><div className="transaction-copy"><b>{customer.name}</b><small>{customer.email}</small></div><div className="transaction-amount"><small>{customer.customerId}</small></div></div>) : <p className="empty-state">{customerBusy ? "Loading customers…" : "No customers loaded yet."}</p>}</div>
