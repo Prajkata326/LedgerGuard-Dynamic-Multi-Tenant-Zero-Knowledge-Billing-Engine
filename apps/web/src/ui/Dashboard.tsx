@@ -32,6 +32,10 @@ type Subscription = { id: string; customerId: string; planName: string; amountMi
 type SubscriptionPage = { page: number; pages: number; total: number; subscriptions: Subscription[] };
 type Customer = { customerId: string; name: string; email: string; createdAt: string };
 type CustomerPage = { page: number; pages: number; total: number; customers: Customer[] };
+type Analytics = {
+  refunds: { count: number; currencies: { currency: string; count: number; totalMinor: number }[] };
+  subscriptions: { activeCount: number; canceledCount: number; commitments: { currency: string; interval: "month" | "year"; count: number; totalMinor: number }[] };
+};
 
 export function Dashboard() {
   const [period, setPeriod] = useState("7 days");
@@ -55,6 +59,7 @@ export function Dashboard() {
   const [customerDraft, setCustomerDraft] = useState({ name: "", email: "" });
   const [customerBusy, setCustomerBusy] = useState(false);
   const [customerError, setCustomerError] = useState("");
+  const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const labels = summary?.timeSeries.map((point) => period === "24 hours"
     ? new Date(point.bucket).toLocaleTimeString([], { hour: "numeric", hour12: false })
     : new Date(point.bucket).toLocaleDateString([], { month: "short", day: "numeric" })) ?? [];
@@ -90,11 +95,24 @@ export function Dashboard() {
       setSummary(payload as Summary);
       void loadSubscriptions();
       void loadCustomers();
+      void loadAnalytics(apiPeriod);
       setApiStatus(`Connected · ${(payload as Summary).chargeCount} charges in this period`);
     } catch (error) {
       setApiError(error instanceof Error ? error.message : "Could not connect");
       setApiStatus("Connection failed");
     } finally { setLoading(false); }
+  }
+
+  async function loadAnalytics(apiPeriod = period === "24 hours" ? "24h" : "7d") {
+    if (!token.trim()) return;
+    try {
+      const response = await fetch(`/v1/billing/analytics?period=${apiPeriod}`, { headers: { Authorization: `Bearer ${token.trim()}` } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
+      setAnalytics(payload as Analytics);
+    } catch {
+      setAnalytics(null);
+    }
   }
 
   async function loadChargeHistory(page = 1) {
@@ -235,6 +253,13 @@ export function Dashboard() {
           {customerError && <p className="history-error" role="alert">{customerError}</p>}
           <div className="transaction-list">{customers?.customers.length ? customers.customers.map((customer) => <div className="transaction-row" key={customer.customerId}><div className="transaction-icon ti-green">♙</div><div className="transaction-copy"><b>{customer.name}</b><small>{customer.email}</small></div><div className="transaction-amount"><small>{customer.customerId}</small></div></div>) : <p className="empty-state">{customerBusy ? "Loading customers…" : "No customers loaded yet."}</p>}</div>
           {customers && <div className="history-controls"><span>{customers.total.toLocaleString()} records</span></div>}
+        </section>        <section className="panel subscriptions-panel" id="analytics"><div className="panel-heading"><div><h2>Billing analytics</h2><p>Refund records for this period · active subscription commitments</p></div><button className="view-link" onClick={() => void loadAnalytics(period === "24 hours" ? "24h" : "7d")}>Refresh</button></div>
+          {analytics ? <div className="currency-breakdown">
+            <div><span>Internal refunds</span><b>{analytics.refunds.count.toLocaleString()} records</b><small>{analytics.refunds.currencies.length ? analytics.refunds.currencies.map((item) => `${preciseMoney(item.totalMinor / (10 ** fractionDigits(item.currency)), item.currency)} · ${item.count} ${item.count === 1 ? "refund" : "refunds"}`).join("  /  ") : "No refunds recorded in this period"}</small></div>
+            <div><span>Active subscriptions</span><b>{analytics.subscriptions.activeCount.toLocaleString()}</b><small>{analytics.subscriptions.commitments.length ? analytics.subscriptions.commitments.map((item) => `${preciseMoney(item.totalMinor / (10 ** fractionDigits(item.currency)), item.currency)} ${item.interval === "month" ? "per month" : "per year"} · ${item.count} ${item.count === 1 ? "subscription" : "subscriptions"}`).join("  /  ") : "No active subscription records"}</small></div>
+            <div><span>Canceled subscriptions</span><b>{analytics.subscriptions.canceledCount.toLocaleString()}</b><small>Internal records marked canceled</small></div>
+          </div> : <p className="empty-state">Connect to load refund and subscription analytics.</p>}
+          <p className="analytics-note">Refunds and subscriptions are internal records; no processor collection status is included.</p>
         </section>        <section className="panel subscriptions-panel" id="subscriptions"><div className="panel-heading"><div><h2>Subscriptions</h2><p>Tenant subscription records · no payment collection</p></div><button className="view-link" onClick={() => void loadSubscriptions()} disabled={subscriptionsLoading}>{subscriptionsLoading ? "Loading…" : "Refresh"}</button></div>
           <form className="subscription-form" onSubmit={(event) => void saveSubscription(event)}><input required maxLength={120} value={subscriptionDraft.customerId} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, customerId: event.target.value })} placeholder="Customer ID" aria-label="Customer ID"/><input required maxLength={120} value={subscriptionDraft.planName} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, planName: event.target.value })} placeholder="Plan name" aria-label="Plan name"/><input required type="number" min="1" step="1" value={subscriptionDraft.amountMinor} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, amountMinor: event.target.value })} placeholder="Amount in minor units" aria-label="Amount in minor currency units"/><select value={subscriptionDraft.currency} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, currency: event.target.value })} aria-label="Subscription currency">{currencyOptions.map((code) => <option key={code}>{code}</option>)}</select><select value={subscriptionDraft.interval} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, interval: event.target.value as "month" | "year" })} aria-label="Billing interval"><option value="month">Monthly</option><option value="year">Yearly</option></select><button disabled={subscriptionSaving || !token.trim()}>{subscriptionSaving ? "Saving…" : "Add subscription"}</button></form>
           {subscriptionsError && <p className="history-error" role="alert">{subscriptionsError}</p>}{subscriptionMessage && <p className="subscription-message" role="status">{subscriptionMessage}</p>}

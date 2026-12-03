@@ -14,6 +14,7 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 - `GET /v1/billing/charges` returns a tenant-scoped, newest-first charge history with bounded pagination.
 - Subscription records can be created idempotently, listed with pagination/status filters, and canceled immediately through tenant-scoped endpoints. This is an internal billing record only; no payment is collected and no prorated refund is issued.
 - Customer records can be created idempotently and listed with bounded pagination and name/email search. Customer identifiers are generated server-side and scoped to each tenant.
+- `GET /v1/billing/analytics` summarizes internal refund totals for a selected period and active/canceled subscription records, grouped by currency and billing interval. It does not report processor payment status or collected subscription revenue.
 - React billing dashboard with tenant-scoped charge volume, customer counts, recent charges, and currency totals. Paste an RS256 access token to load live analytics.
 
 The dashboard reports only metrics backed by the current charge model. Subscription, refund, and failed-payment analytics are not included yet.
@@ -91,6 +92,8 @@ List customers with `GET /v1/billing/customers?page=1&limit=20&q=ada`. The optio
 
 List refund records with `GET /v1/billing/refunds?page=1&limit=20` using the same bearer token. The default page size is 20 and the maximum is 50.
 
+Load refund and subscription analytics with `GET /v1/billing/analytics?period=7d` (or `period=24h`). Refund totals cover records created in the selected window; subscription commitments include all active records and are grouped by currency and billing interval.
+
 ```http
 GET /v1/billing/summary?period=7d
 Authorization: Bearer <RS256 token>
@@ -101,6 +104,6 @@ The summary accepts `period=7d` (default) or `period=24h`. Results include charg
 ## Next milestones
 
 1. Replace development tenant URI configuration with a managed secret-backed tenant registry and onboarding workflow.
-2. Add customer and subscription schemas, webhook/outbox delivery, and payment-processor refund execution with reconciliation.
-3. Extend analytics with explicit payment statuses, refunds, subscriptions, and billing-model breakdowns.
+2. Add webhook/outbox delivery and payment-processor refund execution with reconciliation.
+3. Add explicit payment statuses and billing-model breakdowns to analytics.
 4. Add observability, operational migrations, deployment configuration, and integration/load validation.

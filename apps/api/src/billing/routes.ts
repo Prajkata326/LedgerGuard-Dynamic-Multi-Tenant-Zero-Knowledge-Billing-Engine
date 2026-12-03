@@ -366,6 +366,52 @@ export function billingRouter(redis: Redis) {
     } catch (error) { return next(error); }
   });
 
+  router.get("/analytics", async (req, res, next) => {
+    const period = req.query.period === undefined ? "7d" : req.query.period;
+    if (period !== "7d" && period !== "24h") return res.status(400).json({ error: "period must be 7d or 24h" });
+    try {
+      const connection = getTenantConnection(req.auth!.organizationId);
+      await connection.asPromise();
+      const { Refund, Subscription } = tenantModels(connection);
+      const now = new Date();
+      const start = new Date(now);
+      if (period === "24h") start.setTime(now.getTime() - 24 * 60 * 60 * 1000);
+      else {
+        start.setUTCHours(0, 0, 0, 0);
+        start.setUTCDate(start.getUTCDate() - 6);
+      }
+      const [refunds, activeSubscriptions, canceledSubscriptionCount] = await Promise.all([
+        Refund.aggregate([
+          { $match: { createdAt: { $gte: start, $lte: now } } },
+          { $group: { _id: "$currency", refundCount: { $sum: 1 }, totalMinor: { $sum: "$amountMinor" } } },
+          { $sort: { _id: 1 } },
+        ]),
+        Subscription.aggregate([
+          { $match: { status: "active" } },
+          { $group: { _id: { currency: "$currency", interval: "$interval" }, count: { $sum: 1 }, totalMinor: { $sum: "$amountMinor" } } },
+          { $sort: { "_id.currency": 1, "_id.interval": 1 } },
+        ]),
+        Subscription.countDocuments({ status: "canceled" }),
+      ]);
+      return res.json({
+        organizationId: req.auth!.organizationId,
+        period,
+        start: start.toISOString(),
+        generatedAt: now.toISOString(),
+        refunds: {
+          count: refunds.reduce((sum, item) => sum + item.refundCount, 0),
+          currencies: refunds.map((item) => ({ currency: item._id, count: item.refundCount, totalMinor: item.totalMinor })),
+        },
+        subscriptions: {
+          activeCount: activeSubscriptions.reduce((sum, item) => sum + item.count, 0),
+          canceledCount: canceledSubscriptionCount,
+          commitments: activeSubscriptions.map((item) => ({ currency: item._id.currency, interval: item._id.interval, count: item.count, totalMinor: item.totalMinor })),
+        },
+        note: "Refunds are internal accounting records. Subscription commitments are scheduled amounts; no payment collection or processor status is represented.",
+      });
+    } catch (error) { return next(error); }
+  });
+
   router.post("/charges", async (req, res, next) => {
     const parsed = chargeInput.safeParse(req.body);
     const key = req.header("idempotency-key")?.trim();
