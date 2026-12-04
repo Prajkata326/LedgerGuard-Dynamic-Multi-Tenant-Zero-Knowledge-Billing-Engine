@@ -28,6 +28,8 @@ type Summary = {
   recentCharges: Charge[];
 };
 type ChargePage = { page: number; pages: number; total: number; charges: Charge[] };
+type Refund = { id: string; chargeId: string; amountMinor: number; currency: string; reason: string; createdAt: string };
+type RefundPage = { page: number; pages: number; total: number; refunds: Refund[] };
 type Subscription = { id: string; customerId: string; planName: string; amountMinor: number; currency: string; interval: "month" | "year"; status: "active" | "canceled"; currentPeriodEnd: string; canceledAt: string | null };
 type SubscriptionPage = { page: number; pages: number; total: number; subscriptions: Subscription[] };
 type Customer = { customerId: string; name: string; email: string; createdAt: string };
@@ -61,6 +63,11 @@ export function Dashboard() {
   const [customerBusy, setCustomerBusy] = useState(false);
   const [customerError, setCustomerError] = useState("");
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [refunds, setRefunds] = useState<RefundPage | null>(null);
+  const [refundDraft, setRefundDraft] = useState({ chargeId: "", amountMinor: "", reason: "" });
+  const [refundBusy, setRefundBusy] = useState(false);
+  const [refundError, setRefundError] = useState("");
+  const [refundMessage, setRefundMessage] = useState("");
   const labels = summary?.timeSeries.map((point) => period === "24 hours"
     ? new Date(point.bucket).toLocaleTimeString([], { hour: "numeric", hour12: false })
     : new Date(point.bucket).toLocaleDateString([], { month: "short", day: "numeric" })) ?? [];
@@ -96,6 +103,7 @@ export function Dashboard() {
       setSummary(payload as Summary);
       void loadSubscriptions();
       void loadCustomers();
+      void loadRefunds();
       void loadAnalytics(apiPeriod);
       setApiStatus(`Connected · ${(payload as Summary).chargeCount} charges in this period`);
     } catch (error) {
@@ -143,6 +151,44 @@ export function Dashboard() {
     } catch (error) {
       setSubscriptionsError(error instanceof Error ? error.message : "Could not load subscriptions");
     } finally { setSubscriptionsLoading(false); }
+  }
+
+  async function loadRefunds() {
+    if (!token.trim()) return;
+    setRefundBusy(true);
+    setRefundError("");
+    try {
+      const response = await fetch("/v1/billing/refunds?page=1&limit=20", { headers: { Authorization: `Bearer ${token.trim()}` } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
+      setRefunds(payload as RefundPage);
+    } catch (error) {
+      setRefundError(error instanceof Error ? error.message : "Could not load refunds");
+    } finally { setRefundBusy(false); }
+  }
+
+  async function saveRefund(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token.trim()) { setRefundError("Connect an access token before recording a refund."); return; }
+    const amountMinor = Number(refundDraft.amountMinor);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor < 1) { setRefundError("Enter a positive whole amount in minor currency units."); return; }
+    setRefundBusy(true);
+    setRefundError("");
+    setRefundMessage("");
+    try {
+      const response = await fetch("/v1/billing/refunds", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token.trim()}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ chargeId: refundDraft.chargeId.trim(), amountMinor, ...(refundDraft.reason.trim() ? { reason: refundDraft.reason.trim() } : {}) }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? `API returned ${response.status}`);
+      setRefundDraft({ chargeId: "", amountMinor: "", reason: "" });
+      setRefundMessage("Internal refund record created. No payment processor was contacted.");
+      await Promise.all([loadRefunds(), loadAnalytics()]);
+    } catch (error) {
+      setRefundError(error instanceof Error ? error.message : "Could not create refund");
+    } finally { setRefundBusy(false); }
   }
 
   async function loadCustomers(search = customerSearch) {
@@ -228,7 +274,7 @@ export function Dashboard() {
       <div className="workspace-label">WORKSPACE</div>
       <button className="org-switch"><span className="org-avatar">{summary?.organizationId.slice(0, 1).toUpperCase() ?? "?"}</span><span className="org-copy"><b>{summary?.organizationId ?? "Connect a tenant"}</b><small>{summary ? "Verified organization" : "Awaiting access token"}</small></span><span className="chevron">⌄</span></button>
       <div className="nav-label">GENERAL</div>
-      <nav><a className="nav-item active" href="#overview"><span>◫</span>Overview</a><a className="nav-item" href="#transactions"><span>⇄</span>Transactions <span className="nav-count">12</span></a><a className="nav-item" href="#customers"><span>♙</span>Customers</a><a className="nav-item" href="#analytics"><span>▤</span>Analytics</a></nav>
+      <nav><a className="nav-item active" href="#overview"><span>◫</span>Overview</a><a className="nav-item" href="#transactions"><span>⇄</span>Transactions</a><a className="nav-item" href="#customers"><span>♙</span>Customers</a><a className="nav-item" href="#refunds"><span>↩</span>Refunds</a><a className="nav-item" href="#analytics"><span>▤</span>Analytics</a></nav>
       <div className="nav-label manage-label">MANAGE</div>
       <nav><a className="nav-item" href="#subscriptions"><span>▧</span>Subscriptions</a><a className="nav-item" href="#developers"><span>⌘</span>Developers</a></nav>
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon">✳</div><b>Tenant billing</b><p>Summary is scoped to the verified organization.</p><a href="#developers">API details <span>↗</span></a></div><a className="nav-item" href="#settings"><span>⚙</span>Settings</a><div className="profile"><div className="profile-avatar">LG</div><div className="profile-copy"><b>LedgerGuard</b><small>Billing dashboard</small></div></div></div>
@@ -264,7 +310,14 @@ export function Dashboard() {
             <div><span>Canceled subscriptions</span><b>{analytics.subscriptions.canceledCount.toLocaleString()}</b><small>Internal records marked canceled</small></div>
           </div> : <p className="empty-state">Connect to load refund and subscription analytics.</p>}
           <p className="analytics-note">Refunds and subscriptions are internal records; no processor collection status is included.</p>
-        </section>        <section className="panel subscriptions-panel" id="subscriptions"><div className="panel-heading"><div><h2>Subscriptions</h2><p>Tenant subscription records · no payment collection</p></div><button className="view-link" onClick={() => void loadSubscriptions()} disabled={subscriptionsLoading}>{subscriptionsLoading ? "Loading…" : "Refresh"}</button></div>
+        </section>
+        <section className="panel subscriptions-panel" id="refunds"><div className="panel-heading"><div><h2>Refund records</h2><p>Internal accounting entries · no processor execution</p></div><button className="view-link" onClick={() => void loadRefunds()} disabled={refundBusy}>{refundBusy ? "Loading…" : "Refresh"}</button></div>
+          <form className="subscription-form refund-form" onSubmit={(event) => void saveRefund(event)}><input required maxLength={24} pattern="[a-fA-F0-9]{24}" value={refundDraft.chargeId} onChange={(event) => setRefundDraft({ ...refundDraft, chargeId: event.target.value })} placeholder="Charge ID (24 hex characters)" aria-label="Charge ID"/><input required type="number" min="1" max="100000000" step="1" value={refundDraft.amountMinor} onChange={(event) => setRefundDraft({ ...refundDraft, amountMinor: event.target.value })} placeholder="Amount in minor units" aria-label="Refund amount in minor currency units"/><input maxLength={300} value={refundDraft.reason} onChange={(event) => setRefundDraft({ ...refundDraft, reason: event.target.value })} placeholder="Reason (optional)" aria-label="Refund reason"/><button disabled={refundBusy || !token.trim()}>{refundBusy ? "Saving…" : "Record refund"}</button></form>
+          {refundError && <p className="history-error" role="alert">{refundError}</p>}{refundMessage && <p className="subscription-message" role="status">{refundMessage}</p>}
+          <div className="transaction-list">{refunds?.refunds.length ? refunds.refunds.map((refund) => <div className="transaction-row" key={refund.id}><div className="transaction-icon ti-amber">↩</div><div className="transaction-copy"><b>{preciseMoney(refund.amountMinor / (10 ** fractionDigits(refund.currency)), refund.currency)}</b><small>Charge {refund.chargeId} · {new Date(refund.createdAt).toLocaleString()}</small></div><div className="transaction-amount"><small>{refund.reason || "No reason provided"}</small></div></div>) : <p className="empty-state">{refundBusy ? "Loading refund records…" : "No refund records loaded yet."}</p>}</div>
+          {refunds && <div className="history-controls"><span>{refunds.total.toLocaleString()} records · page {refunds.page} of {Math.max(1, refunds.pages)}</span></div>}
+        </section>
+        <section className="panel subscriptions-panel" id="subscriptions"><div className="panel-heading"><div><h2>Subscriptions</h2><p>Tenant subscription records · no payment collection</p></div><button className="view-link" onClick={() => void loadSubscriptions()} disabled={subscriptionsLoading}>{subscriptionsLoading ? "Loading…" : "Refresh"}</button></div>
           <form className="subscription-form" onSubmit={(event) => void saveSubscription(event)}><input required maxLength={120} value={subscriptionDraft.customerId} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, customerId: event.target.value })} placeholder="Customer ID" aria-label="Customer ID"/><input required maxLength={120} value={subscriptionDraft.planName} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, planName: event.target.value })} placeholder="Plan name" aria-label="Plan name"/><input required type="number" min="1" step="1" value={subscriptionDraft.amountMinor} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, amountMinor: event.target.value })} placeholder="Amount in minor units" aria-label="Amount in minor currency units"/><select value={subscriptionDraft.currency} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, currency: event.target.value })} aria-label="Subscription currency">{currencyOptions.map((code) => <option key={code}>{code}</option>)}</select><select value={subscriptionDraft.interval} onChange={(event) => setSubscriptionDraft({ ...subscriptionDraft, interval: event.target.value as "month" | "year" })} aria-label="Billing interval"><option value="month">Monthly</option><option value="year">Yearly</option></select><button disabled={subscriptionSaving || !token.trim()}>{subscriptionSaving ? "Saving…" : "Add subscription"}</button></form>
           {subscriptionsError && <p className="history-error" role="alert">{subscriptionsError}</p>}{subscriptionMessage && <p className="subscription-message" role="status">{subscriptionMessage}</p>}
           <div className="transaction-list">{subscriptions?.subscriptions.length ? subscriptions.subscriptions.map((subscription) => <div className="transaction-row" key={subscription.id}><div className={`transaction-icon ${subscription.status === "active" ? "ti-green" : "ti-amber"}`}>{subscription.status === "active" ? "↻" : "✓"}</div><div className="transaction-copy"><b>{subscription.planName}</b><small>{subscription.customerId} · {subscription.interval === "month" ? "Monthly" : "Yearly"} · period ends {new Date(subscription.currentPeriodEnd).toLocaleDateString()}</small></div><div className="transaction-amount"><b>{preciseMoney(subscription.amountMinor / (10 ** fractionDigits(subscription.currency)), subscription.currency)}</b><small className={subscription.status === "active" ? "status paid" : "status"}>{subscription.status}</small></div>{subscription.status === "active" && <button className="view-link subscription-cancel" onClick={() => void cancelSubscription(subscription)}>Cancel</button>}</div>) : <p className="empty-state">{subscriptionsLoading ? "Loading subscriptions…" : "No subscriptions loaded yet."}</p>}</div>
