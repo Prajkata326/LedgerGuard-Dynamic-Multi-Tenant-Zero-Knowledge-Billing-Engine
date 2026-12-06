@@ -92,14 +92,14 @@ List customers with `GET /v1/billing/customers?page=1&limit=20&q=ada`. The optio
 
 List refund records with `GET /v1/billing/refunds?page=1&limit=20` using the same bearer token. The default page size is 20 and the maximum is 50.
 
-Load refund and subscription analytics with `GET /v1/billing/analytics?period=7d` (or `period=24h`). Refund totals cover records created in the selected window; subscription commitments include all active records and are grouped by currency and billing interval.
+Load refund and subscription analytics with `GET /v1/billing/analytics?period=7d` (or `period=24h` or `period=30d`). Refund totals cover records created in the selected window; subscription commitments include all active records and are grouped by currency and billing interval.
 
 ```http
 GET /v1/billing/summary?period=7d
 Authorization: Bearer <RS256 token>
 ```
 
-The summary accepts `period=7d` (default) or `period=24h`. Results include charge and unique-customer counts, totals grouped by currency, a time series, and up to eight recent charges. The history endpoint accepts `page` (default `1`) and `limit` (default `20`, maximum `50`) and returns page counts and charge records. Both endpoints are scoped to the organization verified from the token; the client cannot choose a tenant database. Summary windows use UTC: `24h` groups records into four-hour buckets, while `7d` uses UTC calendar days. Volume is gross recorded charges and does not subtract internal refund records.
+The summary accepts `period=7d` (default), `period=24h`, or `period=30d`. Results include charge and unique-customer counts, totals grouped by currency, a time series, and up to eight recent charges. The history endpoint accepts `page` (default `1`) and `limit` (default `20`, maximum `50`) and returns page counts and charge records. Both endpoints are scoped to the organization verified from the token; the client cannot choose a tenant database. Summary windows use UTC: `24h` groups records into four-hour buckets, while `7d` and `30d` use UTC calendar days. Volume is gross recorded charges and does not subtract internal refund records.
 
 ## Next milestones
 

@@ -368,7 +368,7 @@ export function billingRouter(redis: Redis) {
 
   router.get("/analytics", async (req, res, next) => {
     const period = req.query.period === undefined ? "7d" : req.query.period;
-    if (period !== "7d" && period !== "24h") return res.status(400).json({ error: "period must be 7d or 24h" });
+    if (period !== "7d" && period !== "24h" && period !== "30d") return res.status(400).json({ error: "period must be 24h, 7d, or 30d" });
     try {
       const connection = getTenantConnection(req.auth!.organizationId);
       await connection.asPromise();
@@ -378,7 +378,7 @@ export function billingRouter(redis: Redis) {
       if (period === "24h") start.setTime(now.getTime() - 24 * 60 * 60 * 1000);
       else {
         start.setUTCHours(0, 0, 0, 0);
-        start.setUTCDate(start.getUTCDate() - 6);
+        start.setUTCDate(start.getUTCDate() - (period === "30d" ? 29 : 6));
       }
       const [refunds, activeSubscriptions, canceledSubscriptionCount] = await Promise.all([
         Refund.aggregate([
@@ -471,7 +471,7 @@ export function billingRouter(redis: Redis) {
 
   router.get("/summary", async (req, res, next) => {
     const period = req.query.period === undefined ? "7d" : req.query.period;
-    if (period !== "7d" && period !== "24h") return res.status(400).json({ error: "period must be 7d or 24h" });
+    if (period !== "7d" && period !== "24h" && period !== "30d") return res.status(400).json({ error: "period must be 24h, 7d, or 30d" });
 
     let connection: Connection | undefined;
     try {
@@ -484,7 +484,7 @@ export function billingRouter(redis: Redis) {
       if (period === "24h") start.setTime(now.getTime() - 24 * 60 * 60 * 1000);
       else {
         start.setUTCHours(0, 0, 0, 0);
-        start.setUTCDate(start.getUTCDate() - 6);
+        start.setUTCDate(start.getUTCDate() - (period === "30d" ? 29 : 6));
       }
 
       const filter = { createdAt: { $gte: start, $lte: now } };
