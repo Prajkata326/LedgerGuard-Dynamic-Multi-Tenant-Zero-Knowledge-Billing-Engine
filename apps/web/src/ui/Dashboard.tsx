@@ -18,6 +18,11 @@ const preciseMoney = (value: number, currency: string) => {
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(value); }
   catch { return `${currency} ${value.toFixed(2)}`; }
 };
+const csvCell = (value: string | number) => {
+  const text = String(value);
+  const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safeText.replaceAll('"', '""')}"`;
+};
 type Charge = { id: string; customerId: string; description: string; amountMinor: number; currency: string; createdAt: string };
 type Summary = {
   organizationId: string;
@@ -110,6 +115,44 @@ export function Dashboard() {
       setApiError(error instanceof Error ? error.message : "Could not connect");
       setApiStatus("Connection failed");
     } finally { setLoading(false); }
+  }
+
+  function exportReport() {
+    if (!summary) return;
+    const rows: (string | number)[][] = [
+      ["LedgerGuard billing report"],
+      ["Organization", summary.organizationId],
+      ["Period", period],
+      ["Generated at (UTC)", new Date().toISOString()],
+      [],
+      ["Summary"],
+      ["Charge count", summary.chargeCount],
+      ["Unique customers billed", summary.customerCount],
+      [],
+      ["Currency totals", "Charge count", "Gross amount (minor units)"],
+      ...summary.currencies.map((item) => [item.currency, item.chargeCount, item.totalMinor]),
+      [],
+      ["Daily activity", "Charge count", "Currency", "Gross amount (minor units)"],
+      ...summary.timeSeries.flatMap((point) => {
+        const totals = Object.entries(point.currencies);
+        return totals.length
+          ? totals.map(([code, amount]) => [point.bucket, point.chargeCount, code, amount])
+          : [[point.bucket, point.chargeCount, "", 0]];
+      }),
+      [],
+      ["Recent charges (up to 8)", "Charge ID", "Customer ID", "Description", "Currency", "Amount (minor units)", "Created at (UTC)"],
+      ...summary.recentCharges.map((charge) => ["Charge", charge.id, charge.customerId, charge.description, charge.currency, charge.amountMinor, charge.createdAt]),
+    ];
+    const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    const organization = summary.organizationId.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "") || "tenant";
+    link.href = url;
+    link.download = `ledgerguard-${organization}-${period.replaceAll(" ", "-")}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   async function loadAnalytics(apiPeriod = period === "24 hours" ? "24h" : period === "30 days" ? "30d" : "7d") {
@@ -282,7 +325,7 @@ export function Dashboard() {
     <main className="main-content" id="overview">
       <header className="topbar"><div className="breadcrumbs">Workspace <span>/</span> <b>Overview</b></div><div className="top-actions"><button className="icon-btn" aria-label="Search">⌕</button><button className="icon-btn notification" aria-label="Notifications">♧<i /></button><div className="top-divider"/><span className="help-link">Help center ↗</span></div></header>
       <section className="content-wrap">
-        <div className="welcome-row"><div><div className="eyebrow"><span className="live-dot"/> YOUR BUSINESS AT A GLANCE</div><h1>Billing overview <span className="wave">✦</span></h1><p className="subtitle">Tenant billing activity for the selected period.</p></div><div className="header-controls"><select value={period} onChange={(e) => { setPeriod(e.target.value); if (summary) void loadSummary(e.target.value); }} aria-label="Reporting period"><option>24 hours</option><option>7 days</option><option>30 days</option></select><button className="export-btn" onClick={() => window.print()}><span>↓</span> Export report</button></div></div>
+        <div className="welcome-row"><div><div className="eyebrow"><span className="live-dot"/> YOUR BUSINESS AT A GLANCE</div><h1>Billing overview <span className="wave">✦</span></h1><p className="subtitle">Tenant billing activity for the selected period.</p></div><div className="header-controls"><select value={period} onChange={(e) => { setPeriod(e.target.value); if (summary) void loadSummary(e.target.value); }} aria-label="Reporting period"><option>24 hours</option><option>7 days</option><option>30 days</option></select><button className="export-btn" onClick={exportReport} disabled={!summary} title={summary ? "Download the selected-period report as CSV" : "Connect to load a report first"}><span>↓</span> Export CSV</button></div></div>
         <div className="stat-grid">
           <article className="stat-card"><div className="stat-top"><span>GROSS VOLUME · {currency}</span><span className="stat-icon purple">↗</span></div><div className="stat-value">{selectedCurrency ? preciseMoney(selectedCurrency.totalMinor / divisor, currency) : "—"}</div><div className="stat-foot"><span>{selectedCurrency ? `${selectedCurrency.chargeCount} charges` : "No charges in this currency"}</span></div></article>
           <article className="stat-card"><div className="stat-top"><span>CHARGES</span><span className="stat-icon green">✓</span></div><div className="stat-value">{summary?.chargeCount.toLocaleString() ?? "—"}</div><div className="stat-foot"><span>Recorded during this period</span></div></article>

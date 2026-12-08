@@ -16,6 +16,7 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 - Customer records can be created idempotently and listed with bounded pagination and name/email search. Customer identifiers are generated server-side and scoped to each tenant.
 - `GET /v1/billing/analytics` summarizes internal refund totals for a selected period and active/canceled subscription records, grouped by currency and billing interval. It does not report processor payment status or collected subscription revenue.
 - React billing dashboard with tenant-scoped charge volume, customer counts, recent charges, currency totals, internal refund records, subscription management, and billing analytics. Paste an RS256 access token to load live tenant data.
+- Dashboard reports can be exported as CSV with the selected period's totals, daily activity, and up to eight recent charges.
 
 The dashboard reports only metrics backed by the current models. Refunds and subscriptions are internal accounting records; the dashboard does not initiate payment collection or processor refunds. Failed-payment analytics are not included because charges do not have processor payment statuses.
 
