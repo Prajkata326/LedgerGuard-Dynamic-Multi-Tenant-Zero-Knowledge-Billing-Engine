@@ -3,6 +3,7 @@ dist/
 .env
 .env.*
 !.env.example
+secrets/
 *.pem
 coverage/
 .DS_Store

@@ -6,6 +6,7 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 
 - Express API with strict TypeScript settings, security headers, request limits, CORS, and basic rate limiting.
 - RS256 JWT verification. A verified `org` claim is mapped through a server-owned organization-to-database registry; clients cannot select a database.
+- Tenant database URIs can come from `TENANT_DATABASE_URIS` for local development or a JSON file mounted at `TENANT_DATABASE_URIS_FILE` by a deployment secret manager. The two sources cannot be configured at the same time.
 - Separate Mongoose connection pools per configured organization.
 - `POST /v1/billing/charges` validates a charge, acquires a short Redis lock for its idempotency key, and atomically stores the charge and idempotency record in a MongoDB transaction. Replays return the original charge; reusing a key for different data returns `409`.
 - `POST /v1/billing/refunds` atomically records a partial or full refund against a tenant charge, enforces the remaining refundable balance, and supports idempotent retries. This creates an internal accounting record only; it does not call a payment processor or move funds.
@@ -29,7 +30,7 @@ The dashboard reports only metrics backed by the current models. Refunds and sub
 
 ## Run locally
 
-1. Copy `.env.example` to `.env` and configure trusted tenant database URIs.
+1. Copy `.env.example` to `.env` and configure trusted tenant database URIs. For deployment, mount the tenant registry JSON from your secret manager and set `TENANT_DATABASE_URIS_FILE`; leave `TENANT_DATABASE_URIS` unset. The mounted file must contain a JSON object mapping organization IDs to MongoDB URIs.
 2. Put the JWT verification public key at the configured path (default `./keys/jwt-public.pem`). Keep the private signing key in the identity provider or secret manager; do not add keys to source control.
 3. Start MongoDB as a replica set and Redis.
 4. Install and run:
