@@ -5,6 +5,8 @@ LedgerGuard is a multi-tenant SaaS billing engine with isolated tenant data, aut
 ## Current implementation
 
 - Express API with strict TypeScript settings, security headers, request limits, CORS, and basic rate limiting.
+- Structured request logs include a generated request ID, response status, route, and duration; the ID is returned in `X-Request-Id` for support and tracing.
+- `GET /health` is a liveness endpoint. `GET /health/ready` checks Redis and returns `503` while the API cannot use that dependency.
 - RS256 JWT verification. A verified `org` claim is mapped through a server-owned organization-to-database registry; clients cannot select a database.
 - Tenant database URIs can come from `TENANT_DATABASE_URIS` for local development or a JSON file mounted at `TENANT_DATABASE_URIS_FILE` by a deployment secret manager. The two sources cannot be configured at the same time.
 - Separate Mongoose connection pools per configured organization.
@@ -41,6 +43,8 @@ The dashboard reports only metrics backed by the current models. Refunds and sub
    ```
 
    The API listens on `http://localhost:4000` and the dashboard on `http://localhost:5173`.
+
+The API exposes `GET /health` for liveness and `GET /health/ready` for readiness. Readiness returns `503` when Redis is unavailable. Every response includes an `X-Request-Id` header, and each request is logged as one JSON line without logging request bodies or authorization headers.
 
 ## API
 
